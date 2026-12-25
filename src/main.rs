@@ -400,6 +400,7 @@ unsafe extern "system" fn overlay_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
                 let _ = ReleaseCapture();
                 act(hwnd, |e| e.mouse_up(pos()));
             }
+            WM_MOUSEWHEEL => act(hwnd, |e| e.wheel((wp.0 >> 16) as u16 as i16 as f32 / WHEEL_DELTA as f32)),
             WM_RBUTTONUP => act(hwnd, Editor::right_click),
             WM_KEYDOWN => act(hwnd, |e| e.key(wp.0 as u16, down(VK_CONTROL), down(VK_SHIFT))),
             WM_CHAR if wp.0 != 10 => act(hwnd, |e| e.char(wp.0 as u16)),

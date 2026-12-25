@@ -1,5 +1,7 @@
 //! Toàn bộ trạng thái và giao diện của màn hình chụp. Không phụ thuộc cửa sổ,
 //! nên có thể kiểm thử bằng một ảnh giả lập.
+use std::collections::BTreeMap;
+
 use crate::gfx::{Gfx, Image, LINE_H, P, Surface, text_width};
 
 const COLORS: [u32; 7] =
@@ -11,6 +13,10 @@ const MARKER: [f32; 3] = [14., 22., 34.];
 const TEXT_PX: [f32; 3] = [18., 26., 38.];
 const BADGE_R: [f32; 3] = [14., 19., 27.];
 const BLOCK: [f32; 3] = [10., 16., 24.];
+/// Bán kính cục tẩy của ba nút cỡ; lăn chuột chọn cỡ bất kỳ trong khoảng ERASER_MIN..ERASER_MAX.
+const ERASER: [f32; 3] = [8., 16., 32.];
+const ERASER_MIN: f32 = 3.;
+const ERASER_MAX: f32 = 90.;
 
 const ACCENT: u32 = 0xff1e88e5;
 const DARK: u32 = 0xff222222;
@@ -19,15 +25,15 @@ const CELL: f32 = 36.;
 const PAD: f32 = 2.;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Tool { Move, Pen, Line, Arrow, Rect, Ellipse, Marker, Text, Badge, Mosaic }
+pub enum Tool { Move, Pen, Line, Arrow, Rect, Ellipse, Marker, Text, Badge, Mosaic, Eraser }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Btn { Tool(Tool), Undo, Redo, Copy, Save, Close, Color(usize), Size(usize) }
 
-const ROW1: [Btn; 15] = [
+const ROW1: [Btn; 16] = [
     Btn::Tool(Tool::Move), Btn::Tool(Tool::Pen), Btn::Tool(Tool::Line), Btn::Tool(Tool::Arrow),
     Btn::Tool(Tool::Rect), Btn::Tool(Tool::Ellipse), Btn::Tool(Tool::Marker), Btn::Tool(Tool::Text),
-    Btn::Tool(Tool::Badge), Btn::Tool(Tool::Mosaic), Btn::Undo, Btn::Redo, Btn::Copy, Btn::Save, Btn::Close,
+    Btn::Tool(Tool::Badge), Btn::Tool(Tool::Mosaic), Btn::Tool(Tool::Eraser), Btn::Undo, Btn::Redo, Btn::Copy, Btn::Save, Btn::Close,
 ];
 
 /// Việc cửa sổ cần làm sau khi xử lý một thao tác.
@@ -64,8 +70,51 @@ enum Kind {
     Badge(P, usize),
 }
 
+/// Vùng đã tẩy: mỗi hàng là các đoạn [đầu, cuối) rời nhau, tăng dần. Tẩy đi tẩy lại
+/// một chỗ không làm dữ liệu lớn thêm.
+#[derive(Clone, Default)]
+struct Cuts(BTreeMap<i32, Vec<(i32, i32)>>);
+
+impl Cuts {
+    fn add_disc(&mut self, (cx, cy): P, r: f32) {
+        for y in (cy - r).ceil() as i32..=(cy + r).floor() as i32 {
+            let half = (r * r - (y as f32 - cy).powi(2)).max(0.).sqrt();
+            let (mut a, mut b) = ((cx - half).ceil() as i32, (cx + half).floor() as i32 + 1);
+            if a >= b {
+                continue;
+            }
+            let row = self.0.entry(y).or_default();
+            // Gộp với mọi đoạn chạm vào đoạn mới.
+            let i = row.partition_point(|s| s.1 < a);
+            let j = row.partition_point(|s| s.0 <= b);
+            if i < j {
+                a = a.min(row[i].0);
+                b = b.max(row[j - 1].1);
+            }
+            row.splice(i..j, [(a, b)]);
+        }
+    }
+
+    fn has(&self, (x, y): P) -> bool {
+        let x = x as i32;
+        self.0.get(&(y as i32)).is_some_and(|row| row.iter().any(|s| x >= s.0 && x < s.1))
+    }
+
+    fn shift(&mut self, dx: i32, dy: i32) {
+        let old = std::mem::take(&mut self.0);
+        self.0 = old.into_iter().map(|(y, row)| (y + dy, row.iter().map(|s| (s.0 + dx, s.1 + dx)).collect())).collect();
+    }
+}
+
 #[derive(Clone)]
-struct Shape { kind: Kind, color: u32, size: usize, scale: f32 }
+struct Shape {
+    kind: Kind,
+    color: u32,
+    size: usize,
+    scale: f32,
+    /// Vết tẩy gắn với hình nên di chuyển theo hình.
+    cuts: Cuts,
+}
 
 /// (x, y, rộng, cao) của hai điểm bất kỳ.
 fn span(a: P, b: P) -> (f32, f32, f32, f32) {
@@ -83,7 +132,59 @@ impl Shape {
     fn stroke(&self) -> f32 { STROKE[self.size] * self.scale }
     fn text_px(&self) -> f32 { TEXT_PX[self.size] * self.scale }
 
+    /// Vẽ hình, rồi trả lại nền cũ ở những chỗ đã tẩy.
     fn draw(&self, s: &mut Surface, clip: Option<Rect>) {
+        let (w, h) = (s.w, s.h);
+        let mut spans = vec![];
+        for (&y, row) in self.cuts.0.range(0..h) {
+            for &(a, b) in row {
+                let (a, b) = (a.max(0), b.min(w));
+                if a < b {
+                    spans.push((y * w + a) as usize..(y * w + b) as usize);
+                }
+            }
+        }
+        let mut saved = vec![];
+        if !spans.is_empty() {
+            let px = s.px();
+            spans.iter().for_each(|r| saved.extend_from_slice(&px[r.clone()]));
+        }
+        self.draw_whole(s, clip);
+        if !spans.is_empty() {
+            let (px, mut from) = (s.px(), 0);
+            for r in spans {
+                let n = r.len();
+                px[r].copy_from_slice(&saved[from..from + n]);
+                from += n;
+            }
+        }
+    }
+
+    /// Khung bao quanh mọi điểm ảnh của hình: (trái, trên, phải, dưới).
+    fn bounds(&self) -> (f32, f32, f32, f32) {
+        let around = |pts: &[P], pad: f32| {
+            pts.iter().fold((f32::MAX, f32::MAX, f32::MIN, f32::MIN), |b, p| {
+                (b.0.min(p.0 - pad), b.1.min(p.1 - pad), b.2.max(p.0 + pad), b.3.max(p.1 + pad))
+            })
+        };
+        let w = self.stroke();
+        match &self.kind {
+            Kind::Pen(pts) => around(pts, w),
+            Kind::Marker(pts) => around(pts, MARKER[self.size] * self.scale),
+            Kind::Arrow(a, b) => around(&[*a, *b], w * 3. + 4.),
+            Kind::Line(a, b) | Kind::Rect(a, b) | Kind::Ellipse(a, b) => around(&[*a, *b], w + 1.),
+            Kind::Mosaic(a, b) => around(&[*a, *b], 1.),
+            Kind::Badge(at, _) => around(&[*at], BADGE_R[self.size] * self.scale + 2.),
+            Kind::Text(at, text) => {
+                let px = self.text_px();
+                let w = text.split(|&u| u == 10).map(|l| text_width(l, px, true)).fold(0., f32::max);
+                let n = text.split(|&u| u == 10).count() as f32;
+                around(&[*at, (at.0 + w, at.1 + n * px * LINE_H)], px * 0.25)
+            }
+        }
+    }
+
+    fn draw_whole(&self, s: &mut Surface, clip: Option<Rect>) {
         if let Kind::Mosaic(a, b) = self.kind {
             let (x, y, w, h) = span(a, b);
             let mut r = (x as i32, y as i32, (x + w) as i32, (y + h) as i32);
@@ -127,6 +228,9 @@ impl Shape {
     }
 
     fn hit(&self, p: P) -> bool {
+        if self.cuts.has(p) {
+            return false;
+        }
         let near = |pts: &[P], width: f32| {
             pts.len() == 1 && seg_dist(p, pts[0], pts[0]) < width / 2. + 6.
                 || pts.windows(2).any(|s| seg_dist(p, s[0], s[1]) < width / 2. + 6.)
@@ -163,6 +267,7 @@ impl Shape {
 
     fn shift(&mut self, dx: f32, dy: f32) {
         let mv = |p: &mut P| *p = (p.0 + dx, p.1 + dy);
+        self.cuts.shift(dx as i32, dy as i32); // tọa độ chuột luôn là số nguyên
         match &mut self.kind {
             Kind::Pen(pts) | Kind::Marker(pts) => pts.iter_mut().for_each(mv),
             Kind::Line(a, b) | Kind::Arrow(a, b) | Kind::Rect(a, b) | Kind::Ellipse(a, b) | Kind::Mosaic(a, b) => {
@@ -224,14 +329,15 @@ enum Drag {
     Resize(i32, i32, P, Rect),
     Draw(Shape),
     MoveShape { index: usize, last: P, started: bool },
+    Erase { last: P, started: bool },
 }
 
 /// Lựa chọn được nhớ giữa các lần chụp.
 #[derive(Clone, Copy)]
-pub struct Prefs { color: usize, marker: usize, size: usize }
+pub struct Prefs { color: usize, marker: usize, size: usize, eraser: f32 }
 
 impl Prefs {
-    pub const DEFAULT: Prefs = Prefs { color: 0, marker: YELLOW, size: 1 };
+    pub const DEFAULT: Prefs = Prefs { color: 0, marker: YELLOW, size: 1, eraser: ERASER[1] };
 }
 
 struct Panel { x: f32, y: f32, w: f32, h: f32, scale: f32, bounds: Rect, btns: Vec<(Btn, P)> }
@@ -313,12 +419,80 @@ impl Editor {
         Action::Redraw
     }
 
+    /// Tẩy các ghi chú trên đoạn từ `a` tới `b`; ảnh chụp bên dưới giữ nguyên.
+    fn erase(&mut self, a: P, b: P, started: &mut bool) {
+        let r = self.prefs.eraser * self.monitor(b).scale;
+        let steps = ((b.0 - a.0).hypot(b.1 - a.1) / (r / 4.).max(1.)).ceil().max(1.) as usize;
+        let stamps: Vec<P> = (1..=steps)
+            .map(|i| i as f32 / steps as f32)
+            .map(|t| (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t))
+            .collect();
+        let touched: Vec<(usize, Vec<P>)> = (self.shapes().iter().enumerate())
+            .filter_map(|(i, s)| {
+                let (x1, y1, x2, y2) = s.bounds();
+                let near = |p: &&P| p.0 + r >= x1 && p.0 - r <= x2 && p.1 + r >= y1 && p.1 - r <= y2;
+                let cuts: Vec<_> = stamps.iter().filter(near).copied().collect();
+                (!cuts.is_empty()).then_some((i, cuts))
+            })
+            .collect();
+        if touched.is_empty() {
+            return;
+        }
+        if !std::mem::replace(started, true) {
+            self.push_history(self.shapes().to_vec());
+        }
+        for (i, cuts) in touched {
+            for p in cuts {
+                self.history[self.cur][i].cuts.add_disc(p, r);
+            }
+        }
+        self.rebuild();
+    }
+
+    /// Bỏ hẳn những hình đã bị tẩy sạch, để không còn "bóng ma" khi di chuyển hay đánh số.
+    fn drop_erased(&mut self) {
+        const DUST: usize = 12; // vài điểm ảnh mờ còn sót ở rìa cũng coi như sạch
+        let (w, h) = (self.shot.w, self.shot.h);
+        let mut shapes = std::mem::take(&mut self.history[self.cur]);
+        // `frame` sẽ được vẽ lại ngay sau đó nên dùng tạm làm nháp.
+        let tmp = &mut self.frame;
+        tmp.blit(self.shot.dc, 0, 0, w, h);
+        shapes.retain(|s| {
+            if s.cuts.0.is_empty() {
+                s.draw(tmp, None);
+                return true;
+            }
+            let b = s.bounds();
+            let (l, t) = ((b.0 as i32).clamp(0, w), (b.1 as i32).clamp(0, h));
+            let (r, b) = ((b.2 as i32 + 1).clamp(l, w), (b.3 as i32 + 1).clamp(t, h));
+            let rows = || (t..b).map(|y| (y * w + l) as usize..(y * w + r) as usize);
+            let before: Vec<u32> = { let px = tmp.px(); rows().flat_map(|i| px[i].to_vec()).collect() };
+            s.draw(tmp, None);
+            let px = tmp.px();
+            let differs = |(a, b): &(&u32, &u32)| (*a ^ *b) & 0x00ff_ffff != 0;
+            rows().flat_map(|i| &px[i]).zip(&before).filter(differs).count() > DUST
+        });
+        self.history[self.cur] = shapes;
+        self.rebuild();
+    }
+
+    /// Lăn chuột: chỉnh cỡ cục tẩy.
+    pub fn wheel(&mut self, notches: f32) -> Action {
+        if self.tool != Tool::Eraser || self.sel.is_none() {
+            return Action::None;
+        }
+        // Cục càng to thì mỗi nấc càng nhiều, để chỉnh nhanh mà vẫn mịn khi nhỏ.
+        let step = (self.prefs.eraser * 0.15).max(1.);
+        self.prefs.eraser = (self.prefs.eraser + notches * step).clamp(ERASER_MIN, ERASER_MAX);
+        Action::Redraw
+    }
+
     fn color_index(&self) -> usize {
         if self.tool == Tool::Marker { self.prefs.marker } else { self.prefs.color }
     }
 
     fn new_shape(&self, kind: Kind, p: P) -> Shape {
-        Shape { kind, color: COLORS[self.color_index()], size: self.prefs.size, scale: self.monitor(p).scale }
+        Shape { kind, color: COLORS[self.color_index()], size: self.prefs.size, scale: self.monitor(p).scale, cuts: Cuts::default() }
     }
 
     // ---- Bố cục ----
@@ -388,7 +562,7 @@ impl Editor {
         match self.drag {
             Drag::Resize(x, y, ..) => return resize((x, y)),
             Drag::MoveSel(..) | Drag::MoveShape { .. } => return Cursor::Move,
-            Drag::Select(_) | Drag::Draw(_) => return Cursor::Cross,
+            Drag::Select(_) | Drag::Draw(_) | Drag::Erase { .. } => return Cursor::Cross,
             Drag::None => {}
         }
         let Some(sel) = self.sel else { return Cursor::Cross };
@@ -427,6 +601,10 @@ impl Editor {
                 if let Some(s) = &mut self.typing {
                     s.color = COLORS[i];
                 }
+                return Action::Redraw;
+            }
+            Btn::Size(i) if self.tool == Tool::Eraser => {
+                self.prefs.eraser = ERASER[i];
                 return Action::Redraw;
             }
             Btn::Size(i) => {
@@ -503,6 +681,12 @@ impl Editor {
                 self.add(self.new_shape(Kind::Badge(p, n), p));
                 return Action::Redraw;
             }
+            Tool::Eraser => {
+                let mut started = false;
+                self.erase(p, p, &mut started);
+                self.drag = Drag::Erase { last: p, started };
+                return Action::Redraw;
+            }
             Tool::Pen => Kind::Pen(vec![p]),
             Tool::Marker => Kind::Marker(vec![p]),
             Tool::Line => Kind::Line(p, p),
@@ -521,7 +705,7 @@ impl Editor {
         let (sw, sh) = (self.shot.w, self.shot.h);
         match &mut self.drag {
             Drag::None => {
-                return if self.on_panel(p) != hover { Action::Redraw } else { Action::None };
+                return if self.on_panel(p) != hover || self.tool == Tool::Eraser { Action::Redraw } else { Action::None };
             }
             Drag::Select(a) => {
                 let (x, y, w, h) = span(*a, p);
@@ -548,6 +732,11 @@ impl Editor {
                 let (t, b) = axis(*hy, o.t, o.b, dy, sh);
                 self.sel = Some(Rect { l, t, r, b });
             }
+            Drag::Erase { last, started } => {
+                let (from, mut on) = (*last, *started);
+                self.erase(from, p, &mut on);
+                self.drag = Drag::Erase { last: p, started: on };
+            }
             Drag::Draw(s) => s.extend(p, shift),
             Drag::MoveShape { index, last, started } => {
                 let (i, dx, dy) = (*index, p.0 - last.0, p.1 - last.1);
@@ -572,6 +761,7 @@ impl Editor {
                 self.sel = Some(self.monitor(p).rect);
             }
             Drag::Draw(s) if !s.is_empty() => self.add(s),
+            Drag::Erase { started: true, .. } => self.drop_erased(),
             _ => {}
         }
         Action::Redraw
@@ -712,6 +902,14 @@ impl Editor {
         let above = t - 32. * k;
         label(&g, &size, l, if above < m.rect.t as f32 { t + 6. * k } else { above }, k);
 
+        // Vòng tròn cho thấy đúng cỡ cục tẩy.
+        let p = self.mouse;
+        if self.tool == Tool::Eraser && sel.has(p) && self.on_panel(p).is_none() {
+            let r = self.prefs.eraser * self.monitor(p).scale;
+            g.ellipse(p.0 - r, p.1 - r, r * 2., r * 2., 0xffffffff, 3. * k);
+            g.ellipse(p.0 - r, p.1 - r, r * 2., r * 2., DARK, 1.2 * k);
+        }
+
         if let Some(panel) = self.panel() {
             self.paint_panel(&g, &panel);
         }
@@ -726,6 +924,7 @@ impl Editor {
             let active = match b {
                 Btn::Tool(tool) => tool == self.tool,
                 Btn::Color(i) => i == self.color_index(),
+                Btn::Size(i) if self.tool == Tool::Eraser => self.prefs.eraser == ERASER[i],
                 Btn::Size(i) => i == self.prefs.size,
                 _ => false,
             };
@@ -782,6 +981,7 @@ fn tip(b: Btn) -> &'static str {
             Tool::Text => "Gõ chữ (Enter: xong, Shift+Enter: xuống dòng)",
             Tool::Badge => "Đánh số thứ tự",
             Tool::Mosaic => "Che mờ thông tin",
+            Tool::Eraser => "Cục tẩy: xóa ghi chú (lăn chuột để chỉnh to nhỏ)",
         },
         Btn::Undo => "Hoàn tác (Ctrl+Z)",
         Btn::Redo => "Làm lại (Ctrl+Y)",
@@ -848,6 +1048,11 @@ fn icon(g: &Gfx, b: Btn, cx: f32, cy: f32, k: f32, enabled: bool) {
                 let c = if i % 2 == 0 { ink } else { 0xffb5b5b5 };
                 solid(2. + (i % 5) as f32 * 4., 2. + (i / 5) as f32 * 4., 4., 4., c);
             }
+        }
+        Btn::Tool(Tool::Eraser) => {
+            path(&[(8., 20.), (3., 15.), (14., 4.), (21., 11.), (12., 20.), (8., 20.)], ink, 1.8);
+            fill(&[(8., 20.), (3., 15.), (8.5, 9.5), (15.5, 16.5), (12., 20.)], ink);
+            path(&[(8., 20.), (21., 20.)], ink, 1.8);
         }
         Btn::Undo | Btn::Redo => {
             let f = |x: f32| if b == Btn::Undo { x } else { 24. - x };
@@ -985,6 +1190,113 @@ mod tests {
         assert_eq!(e.result().unwrap().px, clean);
         e.key(b'Y' as u16, true, false);
         assert_eq!(e.result().unwrap().px, drawn);
+    }
+
+    #[test]
+    fn eraser() {
+        let mut e = editor();
+        drag(&mut e, (110., 110.), (1189., 509.));
+        let clean = e.result().unwrap().px;
+        press(&mut e, Btn::Tool(Tool::Rect));
+        drag(&mut e, (680., 180.), (840., 230.));
+        press(&mut e, Btn::Tool(Tool::Mosaic));
+        drag(&mut e, (380., 125.), (510., 480.));
+        press(&mut e, Btn::Tool(Tool::Badge));
+        click(&mut e, (900., 300.));
+        let drawn = e.result().unwrap().px;
+
+        // Tẩy chỗ trống: không đổi gì, không thêm bước hoàn tác.
+        press(&mut e, Btn::Tool(Tool::Eraser));
+        let steps = e.history.len();
+        drag(&mut e, (1000., 400.), (1100., 450.));
+        assert_eq!((e.history.len(), &e.result().unwrap().px), (steps, &drawn));
+
+        // Tẩy một phần: ảnh gốc hiện lại đúng chỗ tẩy, phần khác giữ nguyên.
+        drag(&mut e, (760., 180.), (760., 235.));
+        let at = |px: &[u32], x: usize, y: usize| px[(y - 110) * 1080 + x - 110];
+        let part = e.result().unwrap().px;
+        assert_eq!(at(&part, 760, 180), at(&clean, 760, 180));
+        assert_eq!(at(&part, 700, 180), at(&drawn, 700, 180));
+        assert_ne!(at(&part, 700, 180), at(&clean, 700, 180));
+        assert_eq!(e.shapes().len(), 3);
+        dump(&mut e, "6-eraser");
+
+        // Vết tẩy đi theo hình khi di chuyển.
+        press(&mut e, Btn::Tool(Tool::Move));
+        drag(&mut e, (700., 180.), (700., 280.));
+        let moved = e.result().unwrap().px;
+        assert_eq!(at(&moved, 760, 280), at(&clean, 760, 280));
+        assert_ne!(at(&moved, 700, 280), at(&clean, 700, 280));
+        e.key(b'Z' as u16, true, false);
+        assert_eq!(e.result().unwrap().px, part);
+
+        // Nút cỡ, lăn chuột và giới hạn.
+        press(&mut e, Btn::Tool(Tool::Eraser));
+        press(&mut e, Btn::Size(0));
+        assert_eq!((e.prefs.eraser, e.prefs.size), (ERASER[0], 1));
+        e.wheel(1.);
+        assert!(e.prefs.eraser > ERASER[0]);
+        e.wheel(-500.);
+        assert_eq!(e.prefs.eraser, ERASER_MIN);
+        for _ in 0..60 {
+            e.wheel(1.);
+        }
+        assert_eq!(e.prefs.eraser, ERASER_MAX);
+
+        // Tẩy sạch thì hình biến mất hẳn, số thứ tự dùng lại từ 1.
+        click(&mut e, (900., 300.));
+        assert_eq!(e.shapes().len(), 2);
+        drag(&mut e, (445., 125.), (445., 480.));
+        drag(&mut e, (680., 200.), (840., 200.));
+        assert_eq!((e.shapes().len(), &e.result().unwrap().px), (0, &clean));
+        for _ in 0..4 {
+            e.key(b'Z' as u16, true, false);
+        }
+        assert_eq!(e.result().unwrap().px, drawn);
+    }
+
+    #[test]
+    fn cuts_merge() {
+        let mut c = Cuts::default();
+        for x in [10., 40., 25., 25.] {
+            c.add_disc((x, 5.), 8.);
+        }
+        assert_eq!(c.0[&5], vec![(2, 49)]);
+        c.add_disc((100., 5.), 8.);
+        assert_eq!(c.0[&5], vec![(2, 49), (92, 109)]);
+        c.shift(-2, 3);
+        assert!(c.has((0., 8.)) && !c.has((60., 8.)) && c.has((98., 8.)));
+    }
+
+    /// Chạy: cargo test --release -- --ignored --nocapture
+    #[test]
+    #[ignore = "đo tốc độ"]
+    fn eraser_speed() {
+        let mut e = editor();
+        click(&mut e, (600., 600.));
+        press(&mut e, Btn::Tool(Tool::Rect));
+        for i in 0..20 {
+            drag(&mut e, (50. + i as f32, 50.), (1200., 600. - i as f32));
+        }
+        press(&mut e, Btn::Tool(Tool::Eraser));
+        e.wheel(500.);
+        e.mouse_down((600., 300.));
+        let mut worst = std::time::Duration::ZERO;
+        let all = std::time::Instant::now();
+        let mut n = 0;
+        for i in 0..1500 {
+            if all.elapsed().as_secs() >= 15 {
+                break;
+            }
+            n += 1;
+            let a = i as f32 * 0.01;
+            let t = std::time::Instant::now();
+            e.mouse_move((600. + 400. * a.cos(), 300. + 200. * (a * 1.3).sin()), false);
+            e.paint();
+            worst = worst.max(t.elapsed());
+        }
+        println!("{n} lần, trung bình {:?}, chậm nhất {worst:?}", all.elapsed() / n);
+        e.mouse_up((600., 300.));
     }
 
     #[test]

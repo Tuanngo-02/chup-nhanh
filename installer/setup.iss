@@ -1,6 +1,6 @@
 ﻿; Biên dịch: ISCC installer\setup.iss  (sau khi chạy cargo build --release)
 #ifndef Version
-  #define Version "1.0.1"
+  #define Version "1.1.0"
 #endif
 
 [Setup]

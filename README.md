@@ -23,11 +23,12 @@ File chưa có chữ ký số nên Windows SmartScreen có thể cảnh báo ở
 | Enter / Ctrl+C | Sao chép để dán vào chat |
 | Ctrl+S | Lưu PNG hoặc JPEG |
 | Ctrl+Z / Ctrl+Y | Hoàn tác / Làm lại |
+| Lăn chuột khi dùng cục tẩy | Chỉnh cục tẩy to nhỏ |
 | Phím mũi tên | Nhích vùng chọn từng điểm ảnh |
 | Giữ Shift khi vẽ | Hình vuông, hình tròn, góc 45° |
 | Esc | Thoát |
 
-Công cụ: di chuyển, bút, đường thẳng, mũi tên, khung, elip, bút dạ quang, chữ, đánh số, che mờ; 7 màu và 3 cỡ nét.
+Công cụ: di chuyển, bút, đường thẳng, mũi tên, khung, elip, bút dạ quang, chữ, đánh số, che mờ, cục tẩy; 7 màu và 3 cỡ nét.
 
 ## Tự biên dịch
 
