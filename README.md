@@ -12,9 +12,9 @@ File chưa có chữ ký số nên Windows SmartScreen có thể cảnh báo ở
 
 ## Cách dùng
 
-Ứng dụng nằm ở khay hệ thống. Bấm **Ctrl+Alt+A**, **Print Screen**, hoặc bấm vào biểu tượng ở khay để chụp.
+Ứng dụng nằm ở khay hệ thống. Bấm **Ctrl+Alt+X** hoặc bấm vào biểu tượng ở khay để chụp. Print Screen cũng dùng được nếu chưa có ứng dụng nào khác giữ.
 
-Nếu Print Screen mở công cụ chụp của Windows: vào *Cài đặt → Trợ năng → Bàn phím*, tắt mục dùng phím Print Screen để mở công cụ chụp, rồi mở lại Chụp Nhanh.
+Đổi phím: nhấp phải vào biểu tượng ở khay, chọn **Đổi phím tắt…** rồi nhấn tổ hợp phím mới.
 
 | Thao tác | Kết quả |
 |---|---|

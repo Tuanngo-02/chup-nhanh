@@ -2,6 +2,7 @@
 //! Chụp Nhanh: chạy nền ở khay hệ thống, bấm phím tắt để chụp và ghi chú.
 mod editor;
 mod gfx;
+mod hotkey;
 
 use editor::{Action, Cursor, Editor, Monitor, Prefs, Rect};
 use gfx::{Image, Surface};
@@ -25,26 +26,33 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, HSTRING, PCWSTR, PWSTR, w};
 
 const APP: PCWSTR = w!("Chụp Nhanh");
+// Bản debug dùng tên riêng để chạy song song với bản đã cài.
+#[cfg(not(debug_assertions))]
 const TRAY_CLASS: PCWSTR = w!("ChupNhanhTray");
+#[cfg(debug_assertions)]
+const TRAY_CLASS: PCWSTR = w!("ChupNhanhTrayDev");
+#[cfg(not(debug_assertions))]
+const MUTEX: PCWSTR = w!("ChupNhanhMutex");
+#[cfg(debug_assertions)]
+const MUTEX: PCWSTR = w!("ChupNhanhMutexDev");
 const OVERLAY_CLASS: PCWSTR = w!("ChupNhanhOverlay");
 const RUN_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 const RUN_NAME: PCWSTR = w!("ChupNhanh");
 
 const WM_TRAY: u32 = WM_APP + 1;
 const WM_CAPTURE: u32 = WM_APP + 2;
+const WM_CHANGE_HOTKEY: u32 = WM_APP + 3;
 
-const HK_PRTSC: i32 = 1;
-const HK_ALT: i32 = 2;
 const CMD_CAPTURE: usize = 1;
 const CMD_AUTOSTART: usize = 2;
 const CMD_EXIT: usize = 3;
+const CMD_HOTKEY: usize = 4;
 const TIMER: usize = 1;
 
 thread_local! {
     static EDITOR: RefCell<Option<Editor>> = const { RefCell::new(None) };
     static TRAY: Cell<HWND> = const { Cell::new(HWND(std::ptr::null_mut())) };
     static PREFS: Cell<Prefs> = const { Cell::new(Prefs::DEFAULT) };
-    static PRTSC_OK: Cell<bool> = const { Cell::new(false) };
     static TASKBAR_CREATED: Cell<u32> = const { Cell::new(0) };
 }
 
@@ -61,7 +69,7 @@ fn error(text: &str) {
 fn run() -> windows::core::Result<()> {
     unsafe {
         // Mở lần hai thì yêu cầu bản đang chạy chụp luôn.
-        let _mutex = CreateMutexW(None, false, w!("ChupNhanhMutex"))?;
+        let _mutex = CreateMutexW(None, false, MUTEX)?;
         if GetLastError() == ERROR_ALREADY_EXISTS {
             if let Ok(h) = FindWindowW(TRAY_CLASS, PCWSTR::null()) {
                 let mut pid = 0;
@@ -90,16 +98,14 @@ fn run() -> windows::core::Result<()> {
         TRAY.set(tray);
         TASKBAR_CREATED.set(RegisterWindowMessageW(w!("TaskbarCreated")));
 
-        let alt_ok = RegisterHotKey(Some(tray), HK_ALT, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, b'A' as u32).is_ok();
-        register_prtsc(tray);
+        hotkey::init(tray);
         notify(NIM_ADD, None);
-        if !std::env::args().any(|a| a == "--tray") {
-            let text = match (PRTSC_OK.get(), alt_ok) {
-                (true, _) => "Đang chạy ở khay hệ thống. Bấm Print Screen hoặc Ctrl+Alt+A để chụp.",
-                (false, true) => "Bấm Ctrl+Alt+A để chụp. Muốn dùng phím Print Screen: vào Cài đặt > Trợ năng > Bàn phím, tắt mục mở công cụ chụp của Windows rồi mở lại ứng dụng.",
-                (false, false) => "Phím tắt đang bị ứng dụng khác chiếm. Bấm vào biểu tượng ở khay để chụp.",
-            };
-            notify(NIM_MODIFY, Some(text));
+        let name = hotkey::current().name();
+        if !hotkey::active() {
+            let text = format!("{name} đang bị ứng dụng khác giữ. Nhấp phải vào biểu tượng này, chọn Đổi phím tắt.");
+            notify(NIM_MODIFY, Some(&text));
+        } else if !std::env::args().any(|a| a == "--tray") {
+            notify(NIM_MODIFY, Some(&format!("Đang chạy ở khay hệ thống. Bấm {name} để chụp.")));
         }
 
         let mut msg = MSG::default();
@@ -108,13 +114,6 @@ fn run() -> windows::core::Result<()> {
             DispatchMessageW(&msg);
         }
         Ok(())
-    }
-}
-
-fn register_prtsc(hwnd: HWND) {
-    if !PRTSC_OK.get() {
-        let ok = unsafe { RegisterHotKey(Some(hwnd), HK_PRTSC, MOD_NOREPEAT, VK_SNAPSHOT.0 as u32) };
-        PRTSC_OK.set(ok.is_ok());
     }
 }
 
@@ -144,13 +143,18 @@ fn notify(op: NOTIFY_ICON_MESSAGE, balloon: Option<&str>) {
         hIcon: app_icon(),
         ..Default::default()
     };
-    copy_wide(&mut d.szTip, "Chụp Nhanh: bấm để chụp màn hình");
+    let tip = if hotkey::active() { format!("Chụp Nhanh ({})", hotkey::current().name()) } else { "Chụp Nhanh: bấm để chụp".into() };
+    copy_wide(&mut d.szTip, &tip);
     if let Some(text) = balloon {
         d.uFlags |= NIF_INFO;
         copy_wide(&mut d.szInfoTitle, "Chụp Nhanh");
         copy_wide(&mut d.szInfo, text);
     }
     let _ = unsafe { Shell_NotifyIconW(op, &d) };
+}
+
+fn refresh_tray() {
+    notify(NIM_MODIFY, None);
 }
 
 fn autostart_enabled() -> bool {
@@ -175,11 +179,13 @@ fn toggle_autostart() {
 
 unsafe fn show_menu(hwnd: HWND) {
     unsafe {
-        register_prtsc(hwnd);
+        hotkey::register();
         let Ok(menu) = CreatePopupMenu() else { return };
-        let label = if PRTSC_OK.get() { w!("Chụp màn hình\tPrint Screen") } else { w!("Chụp màn hình\tCtrl+Alt+A") };
+        let key = if hotkey::active() { hotkey::current().name() } else { "phím đang bị chiếm".into() };
+        let label = HSTRING::from(format!("Chụp màn hình\t{key}"));
         let check = if autostart_enabled() { MF_CHECKED } else { MF_UNCHECKED };
-        let _ = AppendMenuW(menu, MF_STRING, CMD_CAPTURE, label);
+        let _ = AppendMenuW(menu, MF_STRING, CMD_CAPTURE, &label);
+        let _ = AppendMenuW(menu, MF_STRING, CMD_HOTKEY, w!("Đổi phím tắt…"));
         let _ = AppendMenuW(menu, MF_STRING | check, CMD_AUTOSTART, w!("Khởi động cùng Windows"));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(menu, MF_STRING, CMD_EXIT, w!("Thoát"));
@@ -193,6 +199,7 @@ unsafe fn show_menu(hwnd: HWND) {
             CMD_CAPTURE => {
                 SetTimer(Some(hwnd), TIMER, 250, None);
             }
+            CMD_HOTKEY => change_hotkey(),
             CMD_AUTOSTART => toggle_autostart(),
             CMD_EXIT => {
                 let _ = DestroyWindow(hwnd);
@@ -202,10 +209,17 @@ unsafe fn show_menu(hwnd: HWND) {
     }
 }
 
+fn change_hotkey() {
+    if let Err(e) = hotkey::open_dialog() {
+        error(&format!("Không mở được cửa sổ đổi phím: {e}"));
+    }
+}
+
 unsafe extern "system" fn tray_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
         match msg {
             WM_HOTKEY | WM_CAPTURE => capture(),
+            WM_CHANGE_HOTKEY => change_hotkey(),
             WM_TIMER => {
                 let _ = KillTimer(Some(hwnd), TIMER);
                 capture();

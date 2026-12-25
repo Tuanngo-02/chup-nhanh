@@ -1,6 +1,6 @@
 ﻿; Biên dịch: ISCC installer\setup.iss  (sau khi chạy cargo build --release)
 #ifndef Version
-  #define Version "1.0.0"
+  #define Version "1.0.1"
 #endif
 
 [Setup]
@@ -36,8 +36,8 @@ SelectTasksLabel2=Chọn các mục bên dưới rồi bấm Cài đặt.
 WizardInstalling=Đang cài đặt
 InstallingLabel=Vui lòng chờ trong giây lát.
 FinishedHeadingLabel=Đã cài xong [name]
-FinishedLabel=Bấm Ctrl+Alt+A hoặc Print Screen để chụp màn hình bất cứ lúc nào.
-FinishedLabelNoIcons=Bấm Ctrl+Alt+A hoặc Print Screen để chụp màn hình bất cứ lúc nào.
+FinishedLabel=Bấm Ctrl+Alt+X để chụp màn hình bất cứ lúc nào. Muốn đổi phím, nhấp phải vào biểu tượng ở khay hệ thống.
+FinishedLabelNoIcons=Bấm Ctrl+Alt+X để chụp màn hình bất cứ lúc nào. Muốn đổi phím, nhấp phải vào biểu tượng ở khay hệ thống.
 ClickFinish=Bấm Hoàn tất để đóng cửa sổ này.
 ButtonNext=&Tiếp >
 ButtonBack=< &Quay lại
@@ -62,6 +62,8 @@ Name: "{userdesktop}\Chụp Nhanh"; Filename: "{app}\ChupNhanh.exe"; Tasks: desk
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "ChupNhanh"; ValueData: """{app}\ChupNhanh.exe"" --tray"; Tasks: autostart
 ; Gỡ cài đặt thì luôn xóa mục khởi động, kể cả khi được bật từ menu của ứng dụng.
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "ChupNhanh"; Flags: uninsdeletevalue
+
+Root: HKCU; Subkey: "Software\ChupNhanh"; Flags: dontcreatekey uninsdeletekey
 
 [Run]
 Filename: "{app}\ChupNhanh.exe"; Description: "Chạy Chụp Nhanh ngay"; Flags: nowait postinstall skipifsilent
