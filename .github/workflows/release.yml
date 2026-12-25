@@ -22,6 +22,8 @@ jobs:
           & $iscc "/DVersion=$version" installer\setup.iss
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Copy-Item target\release\ChupNhanh.exe "dist\ChupNhanh-Portable-$version.exe"
+          # Tên cố định để link releases/latest/download/ChupNhanh-Setup.exe luôn dùng được.
+          Copy-Item "dist\ChupNhanh-Setup-$version.exe" dist\ChupNhanh-Setup.exe
       - name: Thử cài đè lên 1.0.0 đang chạy, rồi gỡ
         timeout-minutes: 3
         run: |

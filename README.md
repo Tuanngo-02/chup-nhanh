@@ -6,7 +6,7 @@
 
 ## Cài đặt
 
-Tải `ChupNhanh-Setup-x.y.z.exe` ở mục [Releases](../../releases/latest) rồi chạy, không cần quyền quản trị. Bản `Portable` chạy thẳng, không cần cài.
+**[Tải bộ cài](https://github.com/Tuanngo-02/chup-nhanh/releases/latest/download/ChupNhanh-Setup.exe)** rồi chạy, không cần quyền quản trị. Bản `Portable` ở mục [Releases](../../releases/latest) chạy thẳng, không cần cài.
 
 File chưa có chữ ký số nên Windows SmartScreen có thể cảnh báo ở lần chạy đầu: bấm **More info → Run anyway**.
 
