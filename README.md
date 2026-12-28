@@ -16,6 +16,8 @@ File chưa có chữ ký số nên Windows SmartScreen có thể cảnh báo ở
 
 Đổi phím: nhấp phải vào biểu tượng ở khay, chọn **Đổi phím tắt…** rồi nhấn tổ hợp phím mới.
 
+Mỗi ngày một lần, ứng dụng hỏi GitHub số phiên bản mới nhất và báo ở khay nếu có bản mới; bạn đồng ý thì mới tải và cài. Ngoài việc đó ứng dụng không dùng mạng, và không gửi ảnh hay thông tin nào đi. Tắt ở menu khay: **Tự báo khi có bản mới**.
+
 | Thao tác | Kết quả |
 |---|---|
 | Kéo chuột | Chọn vùng |

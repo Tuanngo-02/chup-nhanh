@@ -1,8 +1,10 @@
 #![windows_subsystem = "windows"]
 //! Chụp Nhanh: chạy nền ở khay hệ thống, bấm phím tắt để chụp và ghi chú.
+mod cursor;
 mod editor;
 mod gfx;
 mod hotkey;
+mod update;
 
 use editor::{Action, Cursor, Editor, Monitor, Prefs, Rect};
 use gfx::{Image, Surface};
@@ -47,12 +49,18 @@ const CMD_CAPTURE: usize = 1;
 const CMD_AUTOSTART: usize = 2;
 const CMD_EXIT: usize = 3;
 const CMD_HOTKEY: usize = 4;
+const CMD_UPDATE: usize = 5;
+const CMD_AUTO_UPDATE: usize = 6;
 const TIMER: usize = 1;
+const TIMER_UPDATE: usize = 2;
+const TIMER_INSTALL: usize = 3;
 
 thread_local! {
     static EDITOR: RefCell<Option<Editor>> = const { RefCell::new(None) };
     static TRAY: Cell<HWND> = const { Cell::new(HWND(std::ptr::null_mut())) };
     static PREFS: Cell<Prefs> = const { Cell::new(Prefs::DEFAULT) };
+    /// Thông báo đang hiện là về bản mới, bấm vào thì mở phần cập nhật.
+    static UPDATE_BALLOON: Cell<bool> = const { Cell::new(false) };
     static TASKBAR_CREATED: Cell<u32> = const { Cell::new(0) };
 }
 
@@ -104,9 +112,15 @@ fn run() -> windows::core::Result<()> {
         if !hotkey::active() {
             let text = format!("{name} đang bị ứng dụng khác giữ. Nhấp phải vào biểu tượng này, chọn Đổi phím tắt.");
             notify(NIM_MODIFY, Some(&text));
+        } else if std::env::args().any(|a| a == "--updated") {
+            notify(NIM_MODIFY, Some(&format!("Đã cập nhật lên bản {}.", update::current())));
         } else if !std::env::args().any(|a| a == "--tray") {
             notify(NIM_MODIFY, Some(&format!("Đang chạy ở khay hệ thống. Bấm {name} để chụp.")));
         }
+
+        update::clean_up();
+        // Lần đầu sau 30 giây để không làm chậm lúc mở máy.
+        SetTimer(Some(tray), TIMER_UPDATE, 30_000, None);
 
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
@@ -146,11 +160,21 @@ fn notify(op: NOTIFY_ICON_MESSAGE, balloon: Option<&str>) {
     let tip = if hotkey::active() { format!("Chụp Nhanh ({})", hotkey::current().name()) } else { "Chụp Nhanh: bấm để chụp".into() };
     copy_wide(&mut d.szTip, &tip);
     if let Some(text) = balloon {
+        UPDATE_BALLOON.set(false);
         d.uFlags |= NIF_INFO;
         copy_wide(&mut d.szInfoTitle, "Chụp Nhanh");
         copy_wide(&mut d.szInfo, text);
     }
     let _ = unsafe { Shell_NotifyIconW(op, &d) };
+}
+
+fn notify_update(text: &str) {
+    notify(NIM_MODIFY, Some(text));
+    UPDATE_BALLOON.set(true);
+}
+
+fn tray() -> HWND {
+    TRAY.get()
 }
 
 fn refresh_tray() {
@@ -188,6 +212,16 @@ unsafe fn show_menu(hwnd: HWND) {
         let _ = AppendMenuW(menu, MF_STRING, CMD_HOTKEY, w!("Đổi phím tắt…"));
         let _ = AppendMenuW(menu, MF_STRING | check, CMD_AUTOSTART, w!("Khởi động cùng Windows"));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        let label = match update::pending() {
+            _ if update::busy() => "Đang cập nhật…".into(),
+            Some(v) => format!("Cập nhật lên {v}…"),
+            None => format!("Kiểm tra cập nhật (đang dùng {})", update::current()),
+        };
+        let state = if update::busy() { MF_GRAYED } else { MF_ENABLED };
+        let _ = AppendMenuW(menu, MF_STRING | state, CMD_UPDATE, &HSTRING::from(label));
+        let check = if update::auto_enabled() { MF_CHECKED } else { MF_UNCHECKED };
+        let _ = AppendMenuW(menu, MF_STRING | check, CMD_AUTO_UPDATE, w!("Tự báo khi có bản mới"));
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(menu, MF_STRING, CMD_EXIT, w!("Thoát"));
         let mut p = POINT::default();
         let _ = GetCursorPos(&mut p);
@@ -200,6 +234,9 @@ unsafe fn show_menu(hwnd: HWND) {
                 SetTimer(Some(hwnd), TIMER, 250, None);
             }
             CMD_HOTKEY => change_hotkey(),
+            CMD_UPDATE if update::pending().is_some() => update::offer(),
+            CMD_UPDATE => update::check(true),
+            CMD_AUTO_UPDATE => update::toggle_auto(),
             CMD_AUTOSTART => toggle_autostart(),
             CMD_EXIT => {
                 let _ = DestroyWindow(hwnd);
@@ -220,6 +257,25 @@ unsafe extern "system" fn tray_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         match msg {
             WM_HOTKEY | WM_CAPTURE => capture(),
             WM_CHANGE_HOTKEY => change_hotkey(),
+            WM_TIMER if wp.0 == TIMER_UPDATE => {
+                SetTimer(Some(hwnd), TIMER_UPDATE, 60 * 60 * 1000, None);
+                update::auto_check();
+            }
+            WM_TIMER if wp.0 == TIMER_INSTALL => {
+                // Đang chụp dở thì chờ xong mới cài.
+                if EDITOR.with_borrow(|e| e.is_none()) {
+                    let _ = KillTimer(Some(hwnd), TIMER_INSTALL);
+                    if update::install() {
+                        let _ = DestroyWindow(hwnd);
+                    }
+                }
+            }
+            update::WM_UPDATE => {
+                update::on_done();
+                if update::ready() {
+                    SetTimer(Some(hwnd), TIMER_INSTALL, 500, None);
+                }
+            }
             WM_TIMER => {
                 let _ = KillTimer(Some(hwnd), TIMER);
                 capture();
@@ -227,6 +283,7 @@ unsafe extern "system" fn tray_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             WM_TRAY => match lp.0 as u32 {
                 WM_LBUTTONUP => capture(),
                 WM_RBUTTONUP => show_menu(hwnd),
+                NIN_BALLOONUSERCLICK if UPDATE_BALLOON.replace(false) => update::offer(),
                 _ => {}
             },
             WM_CLOSE | WM_DESTROY => {
@@ -406,7 +463,14 @@ unsafe extern "system" fn overlay_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
             WM_CHAR if wp.0 != 10 => act(hwnd, |e| e.char(wp.0 as u16)),
             WM_TIMER => act(hwnd, Editor::blink),
             WM_SETCURSOR => {
-                let id = match with_editor(|e| e.cursor()).unwrap_or(Cursor::Arrow) {
+                let (kind, scale) = with_editor(|e| (e.cursor(), e.mouse_scale())).unwrap_or((Cursor::Arrow, 1.));
+                if kind == Cursor::Cross
+                    && let Some(c) = cursor::cross(scale)
+                {
+                    SetCursor(Some(c));
+                    return LRESULT(1);
+                }
+                let id = match kind {
                     Cursor::Arrow => IDC_ARROW,
                     Cursor::Cross => IDC_CROSS,
                     Cursor::Move => IDC_SIZEALL,

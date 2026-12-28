@@ -36,6 +36,17 @@ jobs:
           if (-not $new.WaitForExit(60000) -or $new.ExitCode) { throw "cài đè thất bại: $($new.ExitCode)" }
           if ((Get-FileHash "$dir\ChupNhanh.exe").Hash -ne (Get-FileHash target\release\ChupNhanh.exe).Hash) { throw 'file chưa được thay' }
           Start-Process "$dir\ChupNhanh.exe" '--tray'; Start-Sleep 2
+          # Như khi ứng dụng tự cập nhật: phải tự mở lại và giữ nguyên lựa chọn khởi động cùng Windows.
+          $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+          if (-not (Get-ItemProperty $run).ChupNhanh) { throw 'thiếu mục khởi động cùng Windows' }
+          Remove-ItemProperty $run ChupNhanh
+          $old = (Get-Process ChupNhanh).Id
+          $up = Start-Process (Get-Item dist\ChupNhanh-Setup-*.exe) '/SILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/update=1' -PassThru
+          if (-not $up.WaitForExit(60000) -or $up.ExitCode) { throw "tự cập nhật thất bại: $($up.ExitCode)" }
+          Start-Sleep 2
+          $now = (Get-Process ChupNhanh -ErrorAction SilentlyContinue).Id
+          if (-not $now -or $now -eq $old) { throw 'ứng dụng không tự mở lại' }
+          if ((Get-ItemProperty $run).ChupNhanh) { throw 'mục khởi động bị bật lại' }
           if (-not (Get-Process ChupNhanh -ErrorAction SilentlyContinue)) { throw 'ứng dụng không chạy' }
           $un = Start-Process "$dir\unins000.exe" $quiet -PassThru
           $null = $un.WaitForExit(60000); Start-Sleep 3

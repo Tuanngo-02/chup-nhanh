@@ -1,6 +1,6 @@
 ﻿; Biên dịch: ISCC installer\setup.iss  (sau khi chạy cargo build --release)
 #ifndef Version
-  #define Version "1.1.0"
+  #define Version "1.2.0"
 #endif
 
 [Setup]
@@ -59,7 +59,7 @@ Name: "{userprograms}\Chụp Nhanh"; Filename: "{app}\ChupNhanh.exe"
 Name: "{userdesktop}\Chụp Nhanh"; Filename: "{app}\ChupNhanh.exe"; Tasks: desktopicon
 
 [Registry]
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "ChupNhanh"; ValueData: """{app}\ChupNhanh.exe"" --tray"; Tasks: autostart
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "ChupNhanh"; ValueData: """{app}\ChupNhanh.exe"" --tray"; Tasks: autostart; Check: not IsUpdate
 ; Gỡ cài đặt thì luôn xóa mục khởi động, kể cả khi được bật từ menu của ứng dụng.
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "ChupNhanh"; Flags: uninsdeletevalue
 
@@ -67,6 +67,15 @@ Root: HKCU; Subkey: "Software\ChupNhanh"; Flags: dontcreatekey uninsdeletekey
 
 [Run]
 Filename: "{app}\ChupNhanh.exe"; Description: "Chạy Chụp Nhanh ngay"; Flags: nowait postinstall skipifsilent
+; Ứng dụng tự cập nhật: cài im lặng xong thì mở lại.
+Filename: "{app}\ChupNhanh.exe"; Parameters: "--tray --updated"; Flags: nowait; Check: IsUpdate
+
+[Code]
+// Khi tự cập nhật thì giữ nguyên lựa chọn khởi động cùng Windows hiện có.
+function IsUpdate: Boolean;
+begin
+  Result := ExpandConstant('{param:update|0}') = '1';
+end;
 
 [UninstallRun]
 Filename: "{sys}\taskkill.exe"; Parameters: "/f /im ChupNhanh.exe"; Flags: runhidden; RunOnceId: "KillApp"

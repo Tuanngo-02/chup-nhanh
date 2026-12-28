@@ -551,6 +551,11 @@ impl Editor {
             .map(|h| (h.0, h.1))
     }
 
+    /// Tỉ lệ của màn hình đang có con trỏ.
+    pub fn mouse_scale(&self) -> f32 {
+        self.monitor(self.mouse).scale
+    }
+
     pub fn cursor(&self) -> Cursor {
         let p = self.mouse;
         let resize = |h: (i32, i32)| match h {

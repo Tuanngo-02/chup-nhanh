@@ -52,6 +52,10 @@ impl Surface {
         }
     }
 
+    pub fn bitmap(&self) -> HBITMAP {
+        self.bmp
+    }
+
     pub fn px(&mut self) -> &mut [u32] {
         unsafe {
             let _ = GdiFlush();
